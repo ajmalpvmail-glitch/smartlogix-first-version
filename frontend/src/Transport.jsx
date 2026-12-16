@@ -1,3 +1,4 @@
+import { Calendar,TripPosition } from "./LiveDispatch";
 import { Space } from "./Planning";
 import { NavLink } from "react-router-dom";
 import { Contact } from "./Fulfillment";
@@ -40,6 +41,16 @@ function Profile({ driver: d, act }) {
         <h2>Availability & rates</h2>
         <Availability online={!!d.online} act={act} />
       </header>
+      <Calendar online={!!d.online}/>
+      <details><summary>Vehicle documents & maintenance</summary>
+        <p>Use the vehicle’s actual expiry dates. Existing confirmed loads are checked again before loading.</p>
+        <Form key={JSON.stringify(d.clearance)} fields={[
+          ["insurance_until","Insurance valid through","date"],
+          ["fitness_until","Fitness valid through","date"],
+          ["maintenance","Vehicle status",[["ready","Available"],["service","Maintenance"]]]
+        ]} initial={{...d.clearance,maintenance:d.clearance?.maintenance?"service":"ready"}}
+          submit="Update vehicle" save={f=>act(()=>api.patch("/drivers/clearance",{...f,maintenance:f.maintenance==="service"}))}/>
+      </details>
       <Space d={d} act={act} />
       <p>
         Optional estimates only. Agree on a final charge directly with each
@@ -339,6 +350,15 @@ export function Trips({ rows, user, act, focus }) {
                   {r.phase && <Badge value={r.phase} />} {r.cargo} · {r.weight}{" "}
                   kg · {money(r.agreed)} agreed
                 </p>
+                {r.required_at && <p>Deliver by {r.required_at.replace("T"," ")} IST</p>}
+                {r.expires && r.status==="REQUESTED" && <p>Respond by {date(r.expires)}</p>}
+                {r.status==="ACCEPTED" && r.phase && <>
+                  {!!r.confirmed && <p>Driver reconfirmed</p>}
+                  {user.role==="driver" && !["LOADING","IN_TRANSIT"].includes(r.phase) && <>
+                    {!r.confirmed && <button onClick={()=>act(()=>api.post("/trips/"+r.id+"/reconfirm"))}>Reconfirm</button>}
+                    <button onClick={()=>act(()=>api.patch("/trips/"+r.id,{status:"REJECTED"}))}>Withdraw from pickup</button>
+                  </>}
+                </>}
                 {r.completed && (
                   <p>
                     {date(r.completed)} · {duration(r.completed - r.started)}
@@ -380,6 +400,7 @@ export function Trips({ rows, user, act, focus }) {
                   )}
                 {r.status === "STARTED" && (
                   <>
+                    <TripPosition key={r.id} r={r} driver={user.role==="driver"}/>
                     {r.location && (
                       <p>
                         Last reported near {r.location.town} ·{" "}

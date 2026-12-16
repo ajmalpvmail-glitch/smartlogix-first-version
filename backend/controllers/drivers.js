@@ -28,6 +28,7 @@ export function drivers(route) {
       const result = [];
       for (const d of rows)
         if (matches(d, q)) {
+          if(user.role!=="customer")d.clearance=await db.one("SELECT * FROM vehicle_clearance WHERE driver_id=?",[d.id]);
           d.space = await db.one(
             "SELECT * FROM load_spaces WHERE driver_id=?",
             [d.id],
@@ -37,6 +38,14 @@ export function drivers(route) {
       return result;
     },
   );
+  route("patch","/drivers/clearance","driver",async({db,user,body})=>{
+    const {z}=await import("zod");
+    const input=z.object({insurance_until:z.iso.date(),fitness_until:z.iso.date(),maintenance:z.boolean().transform(Number)}).parse(body);
+    await db.one("SELECT id FROM drivers WHERE id=? FOR UPDATE",[user.id]);
+    await db.query("DELETE FROM vehicle_clearance WHERE driver_id=?",[user.id]);
+    await db.insert("vehicle_clearance",{driver_id:user.id,...input});
+    return true;
+  });
   route("patch", "/drivers/space", "driver", async ({ db, user, body }) => {
     const input = space.parse(body);
     await db.one("SELECT id FROM drivers WHERE id=? FOR UPDATE", [user.id]);
@@ -51,6 +60,7 @@ export function drivers(route) {
   route("patch", "/drivers/me", "driver", async ({ db, user, body }) => {
     const { rates, ...data } = profile.parse(body);
     if (Object.keys(data).length) await db.update("drivers", user.id, data);
+    if(data.online===0)await db.query("DELETE FROM pickup_fixes WHERE driver_id=?",[user.id]);
     if (rates === undefined) return true;
     await db.query("DELETE FROM rates WHERE driver_id=?", [user.id]);
     for (const rate of rates)

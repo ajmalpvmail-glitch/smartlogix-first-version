@@ -45,7 +45,7 @@ export function trips(route) {
         fleet_manager: ["d.company_id", user.company_id],
       }[user.role];
       const rows = await db.query(
-        "SELECT t.*,sp.phase,ds.start_at,ds.load_minutes,ds.manifest,x.order_id,x.pickup_date,o.status AS order_status,o.total AS goods_total,h.site_name,h.buyer_name,h.contact,h.phone AS customer_phone,h.address,h.required_date,v.phone AS driver_phone,d.name AS driver,c.name AS customer,r.id AS review_id,r.stars,r.feedback FROM trips t JOIN users d ON d.id=t.driver_id JOIN users c ON c.id=t.customer_id JOIN drivers v ON v.id=t.driver_id LEFT JOIN order_trips x ON x.trip_id=t.id LEFT JOIN orders o ON o.id=x.order_id LEFT JOIN dispatch_slots ds ON t.id=ds.trip_id LEFT JOIN shipment_plans sp ON sp.id=x.order_id LEFT JOIN checkouts h ON h.order_id=x.order_id LEFT JOIN reviews r ON r.trip_id=t.id " +
+        "SELECT t.*,a.expires,a.confirmed,dt.required_at,sp.phase,ds.start_at,ds.load_minutes,ds.manifest,x.order_id,x.pickup_date,o.status AS order_status,o.total AS goods_total,h.site_name,h.buyer_name,h.contact,h.phone AS customer_phone,h.address,h.required_date,v.phone AS driver_phone,d.name AS driver,c.name AS customer,r.id AS review_id,r.stars,r.feedback FROM trips t JOIN users d ON d.id=t.driver_id JOIN users c ON c.id=t.customer_id JOIN drivers v ON v.id=t.driver_id LEFT JOIN order_trips x ON x.trip_id=t.id LEFT JOIN orders o ON o.id=x.order_id LEFT JOIN dispatch_slots ds ON t.id=ds.trip_id LEFT JOIN dispatch_alerts a ON a.trip_id=t.id LEFT JOIN delivery_targets dt ON dt.order_id=x.order_id LEFT JOIN shipment_plans sp ON sp.id=x.order_id LEFT JOIN checkouts h ON h.order_id=x.order_id LEFT JOIN reviews r ON r.trip_id=t.id " +
           (scope ? "WHERE " + scope[0] + "=? " : "") +
           "ORDER BY t.id DESC",
         scope ? [scope[1]] : [],
@@ -64,6 +64,10 @@ export function trips(route) {
             "SELECT name,quantity FROM order_items WHERE order_id=?",
             [r.order_id],
           );
+        if(r.status==="STARTED" && ["driver","customer","admin"].includes(user.role)){
+          r.gps=await db.one("SELECT lat,lon,measured FROM trip_fixes WHERE trip_id=? AND measured>=?",[r.id,Date.now()-300000]);
+          r.maps=Boolean(process.env.AZURE_MAPS_KEY);
+        }
         if (r.status === "STARTED")
           r.location = await db.one(
             "SELECT town,reported_at,remaining_km FROM route_reports WHERE trip_id=?",

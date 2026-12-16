@@ -1,3 +1,4 @@
+import { timing, epoch, serviceable } from "./schedule.js";
 import { choices, quoteTrucks } from "./vehicles.js";
 import { z } from "zod";
 import { check, id, qty, money } from "../validation.js";
@@ -6,7 +7,14 @@ import { latest, lockOrder, record, releaseStock } from "./fulfillment.js";
 import { fleet, india, goods, amount } from "./sourcing.js";
 import { recommend, round, distribute } from "./cargo.js";
 import { eligible } from "./drivers.js";
+function offerSeconds() {
+  const seconds=Number(process.env.OFFER_TTL_SECONDS || 120);
+  return Number.isSafeInteger(seconds) && seconds>0 && seconds<=86400 ? seconds : 120;
+}
 const planInput = z.object({
+  buffer: z.number().int().min(0).max(1440).default(30),
+  travel_minutes: z.number().int().positive().max(43200).optional(),
+  point: z.object({lat:z.number().min(-90).max(90),lon:z.number().min(-180).max(180)}).optional(),
   ready_at: z.iso.datetime({ local: true, precision: -1 }),
   pack_days: z.number().int().min(0).max(365),
   loading: z.number().int().min(1).max(1440),
@@ -20,7 +28,7 @@ const planInput = z.object({
 const message = z.string().trim().min(1).max(500);
 export async function planFor(db, oid, lock = false) {
   const p = await db.one(
-    "SELECT s.*,b.delivery_mode FROM shipment_plans s JOIN procurements b ON b.id=s.batch_id WHERE s.id=?" +
+    "SELECT s.*,b.delivery_mode,dt.required_at FROM shipment_plans s JOIN procurements b ON b.id=s.batch_id LEFT JOIN delivery_targets dt ON dt.order_id=s.id WHERE s.id=?" +
       (lock ? " FOR UPDATE" : ""),
     [oid],
   );
@@ -123,6 +131,7 @@ async function build(db, o, p, c, body, lock = false) {
   const trucks = option && fare ? quoteTrucks(option, data.fare) : [];
   return {
     data,
+    schedule: timing(data,data.distance ?? p.distance_km,p.required_at),
     items,
     summary,
     total,
@@ -201,7 +210,7 @@ async function book(db, p, c, user, body) {
   await save(db, p, { proposal: JSON.stringify(q), note: q.data.message });
 
   for (const load of q.trucks) {
-    const d = await db.one("SELECT d.*" + eligible + " AND d.id=? FOR UPDATE", [
+    const d = await db.one("SELECT d.*" + eligible.replace(" AND d.online=1","") + " AND d.id=? FOR UPDATE", [
       load.driver_id,
     ]);
     check(d, 409, "Driver unavailable");
@@ -228,6 +237,10 @@ async function book(db, p, c, user, body) {
       start_at: q.pickup,
       load_minutes: q.data.loading,
       manifest: JSON.stringify({ items: load.items, departure: q.departure }),
+    });
+    await db.insert("dispatch_alerts", {
+      trip_id:tid,
+      expires:q.autoReplace ? Date.now() + offerSeconds()*1000 : null,
     });
     await record(
       db,
@@ -273,6 +286,18 @@ export async function packing({ db, user, params, body }) {
     }
     return choices(db, p, c, body);
   }
+  if (action === "RETARGET") {
+    check(buyer && c.method==="TRANSPORT" && !["LOADING","IN_TRANSIT"].includes(p.phase) && !(await active(db,oid)).length);
+    const required_at = z.iso.datetime({local:true,precision:-1}).parse(body.required_at);
+    check(required_at>india(),400,"Select a future delivery time");
+    await db.query("DELETE FROM delivery_targets WHERE order_id=?",[oid]);
+    await db.insert("delivery_targets",{order_id:oid,required_at});
+    const q = p.proposal;
+    if (q) q.schedule = timing(q.data,q.data.distance ?? p.distance_km,required_at);
+    await save(db,p,{proposal:q?JSON.stringify(q):null});
+    await send(db,p,user.id,"Delivery requested "+required_at+" IST");
+    return true;
+  }
   if (action === "CANCEL") {
     check(
       buyer ||
@@ -312,6 +337,7 @@ export async function packing({ db, user, params, body }) {
     );
   } else if (action === "CONFIRM") {
     check(buyer && p.phase === "PROPOSED");
+    check(!p.required_at || (p.proposal.schedule && !p.proposal.schedule.late),409,"Change the deadline or request a revised packing plan.");
     await commit(db, p, o, c, user);
   } else if (action === "CHANGES" || action === "DELAY") {
     check(
@@ -449,6 +475,15 @@ export async function packing({ db, user, params, body }) {
       409,
       "Loading window expired. Report delay and reschedule",
     );
+    for(const t of trips){
+      const clearance=await db.one("SELECT * FROM vehicle_clearance WHERE driver_id=? FOR UPDATE",[t.driver_id]);
+      check(serviceable(clearance,(p.proposal.schedule?.eta || india()).slice(0,10)),409,
+        "Vehicle unavailable or documents expired. Report a delay and rebook.");
+      const truck=await db.one("SELECT d.capacity,s.* FROM drivers d JOIN load_spaces s ON d.id=s.driver_id WHERE d.id=? FOR UPDATE",[t.driver_id]);
+      const cargo=JSON.parse(t.manifest);
+      const items=cargo.items ?? cargo;
+      check(truck && distribute(items,[truck],Math.max(t.weight,recommend(items).kg)),409,"Load no longer fits. Reschedule pickup.");
+    }
     await save(db, p, { phase: "LOADING" });
     await send(db, p, user.id, "Loading started");
     for (const t of trips)
@@ -462,6 +497,29 @@ export async function packing({ db, user, params, body }) {
   } else check(false, 400, "Unknown packing action");
   return true;
 }
+export async function dispatchAlerts(db) {
+  const now=Date.now();
+  const rows=await db.query(
+    "SELECT a.*,t.status,s.start_at,x.order_id FROM dispatch_alerts a JOIN trips t ON t.id=a.trip_id JOIN dispatch_slots s ON s.trip_id=t.id JOIN order_trips x ON x.trip_id=t.id WHERE (t.status='REQUESTED' AND a.expires<=?) OR (t.status='ACCEPTED' AND a.reminder<4 AND s.start_at<=?)",
+    [now,india(now+86400000)]);
+  for(const row of rows){
+    const o=await lockOrder(db,row.order_id);
+    const trip=await db.one("SELECT * FROM trips WHERE id=? FOR UPDATE",[row.trip_id]);
+    if(trip.status!==row.status)continue;
+    if(trip.status==="REQUESTED"){
+      await shipmentTrip(db,o,trip,"REJECTED",{id:0});
+      continue;
+    }
+    const left=(epoch(row.start_at)-now)/60000;
+    const step=left < -15 ? 4 : left<=60 ? 3 : left<=120 ? 2 : 1;
+    if(step<=row.reminder)continue;
+    const result=await db.query("UPDATE dispatch_alerts SET reminder=? WHERE trip_id=? AND reminder<?",[step,trip.id,step]);
+    if(result.affectedRows)await record(db,0,o.id,trip.id,
+      ["","Pickup within 24 hours","Please reconfirm pickup","Pickup within one hour","Check pickup delay"][step]+" · "+row.start_at+" IST");
+  }
+  await db.query("DELETE FROM pickup_fixes WHERE measured<?",[now-60000]);
+  await db.query("DELETE FROM trip_fixes WHERE measured<?",[now-300000]);
+}
 export async function shipmentTrip(db, o, t, status, user) {
   const p = await planFor(db, o.id, true);
   if (!p) return false;
@@ -471,6 +529,10 @@ export async function shipmentTrip(db, o, t, status, user) {
     409,
     "Inactive booking",
   );
+  if (status==="ACCEPTED") {
+    const alert=await db.one("SELECT expires FROM dispatch_alerts WHERE trip_id=? FOR UPDATE",[t.id]);
+    check(!alert?.expires || alert.expires>Date.now(),409,"Offer expired");
+  }
   if (["REJECTED", "CANCELLED"].includes(status)) {
     await cancelSlots(
       db,
@@ -520,5 +582,27 @@ export async function shipmentTrip(db, o, t, status, user) {
   if (status === "COMPLETED") patch.completed = Date.now();
   await db.update("trips", t.id, patch);
   await record(db, user.id, o.id, t.id, "Pickup " + status.toLowerCase());
+  const q=p.proposal;
+  if(status==="REJECTED" && q.autoReplace && q.pickup>=india() && q.freight>0){
+    // Requote the entire group after releasing the old slots. Never raise the customer's total.
+    const c=await db.one("SELECT * FROM checkouts WHERE order_id=?",[o.id]);
+    const next=await planFor(db,o.id,true);
+    const request={day:q.pickup.slice(0,10),time:q.pickup.slice(11),departure:q.departure,
+      autoReplace:true,instant:q.instant};
+    await db.query("SAVEPOINT before_replacement");
+    try {
+    const result=await choices(db,next,c,request);
+    const replacement=result.offers.find(x=>x.freight<=q.freight);
+    if(replacement){
+      await book(db,next,c,{id:o.customer_id},{...request,vehicle:replacement.key});
+      await send(db,next,0,"Replacement offered · INR "+replacement.freight);
+    } else await send(db,next,0,"No replacement at agreed price · review pickup");
+    } catch(e) {
+      if(e.status!==409)throw e;
+      await db.query("ROLLBACK TO SAVEPOINT before_replacement");
+      await send(db,next,0,"Availability changed · review pickup");
+    }
+    await db.query("RELEASE SAVEPOINT before_replacement");
+  }
   return true;
 }

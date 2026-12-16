@@ -163,16 +163,19 @@ export async function advanceTrip({ db, user, params, body }) {
     );
   } else {
     check(user.id === t.driver_id);
+    const withdraw = link && status==="REJECTED" && t.status==="ACCEPTED" &&
+      await db.one("SELECT id FROM shipment_plans WHERE id=? AND phase NOT IN ('LOADING','IN_TRANSIT')",[link.order_id]);
     check(
       {
         REQUESTED: ["ACCEPTED", "REJECTED"],
         ACCEPTED: ["STARTED"],
         STARTED: ["COMPLETED"],
-      }[t.status]?.includes(status),
+      }[t.status]?.includes(status) || withdraw,
       409,
       "Invalid trip transition",
     );
   }
+  if (status==="COMPLETED") await db.query("DELETE FROM trip_fixes WHERE trip_id=?",[tid]);
   if (o) {
     const { shipmentTrip } = await import("./packing.js");
     if (await shipmentTrip(db, o, t, status, user)) return true;

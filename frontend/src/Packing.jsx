@@ -60,6 +60,18 @@ export function Packing({ r, user, load, act }) {
         ))}
       </div>
       <Summary s={phase === "PROPOSED" ? q.summary : p.summary} />
+      {transport && p.required_at && <p><b>Deliver by {p.required_at.replace("T"," ")} IST</b></p>}
+      {transport && q && p.ready_at && (q.schedule ? <div className="notice">
+        <p>{q.schedule.travel} min travel + {q.schedule.buffer} min buffer · Estimated arrival {q.schedule.eta.replace("T"," ")} IST</p>
+        {q.schedule.latest && <p>Latest pickup {q.schedule.latest.replace("T"," ")} IST</p>}
+        {q.schedule.late && <strong role="alert">Packing finishes too late. Request an earlier plan or change delivery time.</strong>}
+      </div> : p.required_at && <p role="alert">Enter route distance or travel minutes to check delivery time.</p>)}
+      {buyer && transport && !slots.length && !["CANCELLED","DELIVERED","LOADING","IN_TRANSIT"].includes(phase) &&
+        <details><summary>Change delivery deadline</summary>
+          <Form key={p.revision} fields={[["required_at","Deliver by (IST)","datetime-local"]]}
+            initial={{required_at:q?.schedule?.late?q.schedule.eta:p.required_at}}
+            submit="Update deadline" save={send("RETARGET")}/>
+        </details>}
       {p.note && <p className="notice">{p.note}</p>}
       {p.actual_kg && <b>Measured shipment · {p.actual_kg} kg</b>}
       {p.has_photo && (
@@ -183,6 +195,9 @@ export function Packing({ r, user, load, act }) {
                       false,
                       0,
                     ],
+                    ["travel_minutes","Travel minutes · defaults to 40 km/h","number",true],
+                    ["buffer","Traffic buffer (minutes)","number",false,0],
+                    ["pin","Warehouse latitude, longitude for nearby dispatch","text",true],
                     price("distance", "Route distance (km)", true),
                     price("fare", "Agreed total transport charge (₹)", true),
                   ]
@@ -191,7 +206,9 @@ export function Packing({ r, user, load, act }) {
             ]}
             initial={{
               pack_days: p.summary.days,
-              loading: 60,
+              loading: 30,
+              buffer: 30,
+              pin: q?.data.point ? q.data.point.lat+", "+q.data.point.lon : "",
               packing: 0,
               minimum_capacity: 0,
               distance: p.distance_km,
@@ -202,13 +219,16 @@ export function Packing({ r, user, load, act }) {
               ),
             }}
             submit="Send packing plan"
-            save={(data) =>
-              send("PROPOSE")({
+            save={({pin,...data}) => {
+              const parts=pin?.split(",").map(x=>x.trim());
+              if(pin && (parts.length!==2 || parts.some(x=>!x || !Number.isFinite(Number(x)))))throw Error("Enter latitude, longitude");
+              return send("PROPOSE")({
+                point:pin?{lat:Number(parts[0]),lon:Number(parts[1])}:undefined,
                 minimum_capacity: 0,
                 ...data,
                 quantities: p.manifest.map((i) => data["units" + i.product_id]),
-              })
-            }
+              });
+            }}
           />
         </details>
       )}
@@ -233,7 +253,7 @@ export function Packing({ r, user, load, act }) {
         (buyer ? (
           <details open>
             <summary>Schedule driver separately</summary>
-            <VehiclePicker key={p.batch_id} {...{ r, update, load }} />
+            <VehiclePicker key={p.revision} {...{ r, update, load }} />
           </details>
         ) : (
           <p>Waiting for the customer to schedule a driver.</p>

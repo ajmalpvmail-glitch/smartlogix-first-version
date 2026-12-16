@@ -19,6 +19,8 @@ services:
       dockerfile: backend/Dockerfile
     environment:
       DB_HOST: mysql
+      LOAD_MARGIN_PERCENT: "${LOAD_MARGIN_PERCENT:-10}"
+      OFFER_TTL_SECONDS: "${OFFER_TTL_SECONDS:-120}"
       SIGNALR_ENDPOINT: "${SIGNALR_ENDPOINT:-}"
       SIGNALR_KEY: "${SIGNALR_KEY:-}"
       SERVICE_BUS_CONNECTION: "${SERVICE_BUS_CONNECTION:-}"

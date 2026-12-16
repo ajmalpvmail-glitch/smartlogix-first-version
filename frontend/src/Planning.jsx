@@ -7,6 +7,7 @@ const dims = [
   ["height_cm", "Height (cm)", "number"],
 ];
 export const cargoFields = [
+  ["unit_type", "Unit (bag, carton, box…)","text",true],
   ["sku", "Shared SKU · same item and pack size"],
   ["material", "Material", materials.map((m) => [m, m])],
   ...dims,
@@ -14,6 +15,7 @@ export const cargoFields = [
 ];
 export function payload(data) {
   const {
+    unit_type,
     sku,
     material,
     length_cm,
@@ -24,7 +26,7 @@ export function payload(data) {
   } = data;
   return {
     ...fields,
-    spec: { sku, material, length_cm, width_cm, height_cm, pack_days },
+    spec: { unit_type, sku, material, length_cm, width_cm, height_cm, pack_days },
   };
 }
 export function Space({ d, act }) {
@@ -83,6 +85,7 @@ export function Summary({ s }) {
       </header>
       <small>
         {num(s.kg)} kg goods + {num(s.packing)} kg packing · {num(s.m3)} m³
+        {s.margin != null && <> · {s.margin}% payload and space reserve</>}
       </small>
       {best ? (
         <>
@@ -219,7 +222,7 @@ export function Compare({ cart, user, put, close, load }) {
               </header>
               {s.items.map((i) => (
                 <p key={i.product_id}>
-                  {i.name} · {i.quantity} × {money(i.price)} ·{" "}
+                  {i.name} · {i.quantity} {i.unit_type} × {money(i.price)} ·{" "}
                   {num(i.unit_kg * i.quantity)} kg
                 </p>
               ))}
@@ -314,7 +317,7 @@ export function Compare({ cart, user, put, close, load }) {
               ["phone", "Mobile number", "tel"],
 
               ...(shipping
-                ? [["address", "Full delivery address", "textarea"]]
+                ? [["address", "Full delivery address", "textarea"], ["required_at","Deliver by (IST)","datetime-local",true]]
                 : []),
               ...(sites.length === 1
                 ? [price("total", "Negotiated offer for goods (₹)", true)]
@@ -322,7 +325,7 @@ export function Compare({ cart, user, put, close, load }) {
               ["message", "Message", "textarea", true],
             ]}
             submit="Submit warehouse request"
-            save={async ({ total, message, ...data }) => {
+            save={async ({ total, message, required_at, ...data }) => {
               if (
                 shipping &&
                 sites.some(
@@ -346,6 +349,7 @@ export function Compare({ cart, user, put, close, load }) {
                   ...request,
                   mode,
                   signature,
+                  required_at: shipping ? required_at : undefined,
                   total,
                   message,
                   checkout: {

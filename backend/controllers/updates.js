@@ -1,3 +1,5 @@
+import { dispatchAlerts } from "../services/packing.js";
+import { tracking } from "./tracking.js";
 import { signalConfig, truckDistance } from "../services/cloud.js";
 import { check, str, id } from "../validation.js";
 import { record } from "../services/fulfillment.js";
@@ -20,6 +22,7 @@ export async function reminders(db) {
   return due.length;
 }
 export function updates(route) {
+  tracking(route);
   route("get", "/live", "*", () => ({
     signal: signalConfig(),
     maps: Boolean(process.env.AZURE_MAPS_KEY),
@@ -90,6 +93,7 @@ export function startWorker(db) {
     try {
       if (process.env.PACKING_TIMER_MODE !== "function")
         await db.transaction(reminders);
+      await db.transaction(dispatchAlerts);
       const { flush } = await import("../services/cloud.js");
       await flush(db);
     } catch (e) {

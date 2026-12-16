@@ -147,6 +147,11 @@ test("packing, customer approval, scheduled booking, loading, delivery and inven
   await step("STARTED").expect(409);
   await action(owner, "LOAD");
   await step("STARTED").expect(200);
+  const gps = "/api/trips/"+trip.id+"/gps";
+  const point={lat:10.2,lon:76.1,measured:Date.now()};
+  await buyer.patch(gps).send(point).expect(403);
+  await d.patch(gps).send(point).expect(200);
+  assert.equal((await buyer.get("/api/trips")).body.data[0].gps.lat,point.lat);
   const report = "/api/trips/" + trip.id + "/location";
   await buyer.post(report).send({ town: "Panvel" }).expect(403);
   await d.post(report).send({ town: "Panvel" }).expect(201);
@@ -156,6 +161,8 @@ test("packing, customer approval, scheduled booking, loading, delivery and inven
   );
   await step("COMPLETED").expect(200);
   await d.post(report).send({ town: "Panvel" }).expect(403);
+  await d.patch(gps).send(point).expect(403);
+  assert.equal((await buyer.get("/api/trips")).body.data[0].gps,undefined);
   assert.equal((await order()).plan.phase, "DELIVERED");
   const product = (await owner.get("/api/products")).body.data[0];
   assert.equal(product.available, 2);
@@ -356,4 +363,33 @@ if (process.env.RUN_MYSQL !== "yes")
     const { offers } = await action(buyer, "VEHICLES", slot);
     await action(buyer, "BOOK", { ...slot, vehicle: offers[0].key });
     assert.equal((await order()).plan.slots[0].start_at, "2098-01-06T15:00");
+  });
+
+
+if (process.env.RUN_MYSQL !== "yes")
+  test("offline scheduled driver, missed cutoff and opt-in reassignment", async t=>{
+    const {ctx,owner,buyer,d,action,order}=await scenario(t);
+    await ctx.db.update("drivers",d.uid,{plate:"KA02",phone:"9876543211"});
+    const other=await ctx.add("driver");
+    await other.patch("/api/drivers/me").send({online:true,per_km:15}).expect(200);
+    await other.patch("/api/drivers/space").send({length_cm:400,width_cm:200,height_cm:200,materials:["BUILDING"]}).expect(200);
+    const shift={begins:"2098-01-01T06:00",ends:"2098-01-01T10:00"};
+    await d.post("/api/drivers/shifts").send(shift).expect(201);
+    await d.post("/api/drivers/shifts").send(shift).expect(409);
+    await d.patch("/api/drivers/me").send({online:false}).expect(200);
+    await action(buyer,"RETARGET",{required_at:shift.ends});
+    await action(owner,"PROPOSE",{ready_at:shift.begins,pack_days:1,loading:30,packing:5,
+      distance:120,minimum_capacity:0,quantities:[8]});
+    await action(buyer,"CONFIRM");
+    const when={day:"2098-01-01",time:"06:00"};
+    await action(buyer,"VEHICLES",{...when,time:"06:01"},409);
+    const result=await action(buyer,"VEHICLES",when);
+    const offer=result.offers.find(x=>x.trucks[0].driver_id===d.uid);
+    await action(buyer,"BOOK",{...when,autoReplace:true,vehicle:offer.key});
+    const id=(await order()).plan.slots[0].id;
+    await d.patch("/api/trips/"+id).send({status:"REJECTED"}).expect(200);
+    const replacement=(await other.get("/api/trips")).body.data[0];
+    assert.equal(replacement.status,"REQUESTED");
+    assert.equal(replacement.agreed,1800);
+    assert.equal((await order()).plan.slots.length,1);
   });

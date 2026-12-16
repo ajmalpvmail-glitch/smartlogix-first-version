@@ -1,3 +1,4 @@
+import { timing, epoch, wall } from "./schedule.js";
 import { z } from "zod";
 import { check, id } from "../validation.js";
 import { fleet, india, dateAfter } from "./sourcing.js";
@@ -42,6 +43,10 @@ export async function choices(db, p, c, body, lock = false) {
     409,
     "Choose a pickup at or after warehouse readiness and no earlier than now (IST).",
   );
+  const schedule = timing(q.data, distance, p.required_at, pickup, depart);
+  check(!p.required_at || (schedule && !schedule.late),409,"Delivery deadline cannot be met. Request a later time or earlier pickup.");
+  const point = body.instant === true ? q.data.point : null;
+  if (body.instant) check(point && Math.abs(epoch(pickup)-Date.now())<=15*60000,409,"Nearby dispatch requires a warehouse pin and pickup within 15 minutes.");
   const rejected = await db.query(
     "SELECT t.driver_id FROM trips t JOIN order_trips x ON x.trip_id=t.id WHERE x.order_id=? AND x.pickup_date=? AND t.status='REJECTED'",
     [p.id, day],
@@ -54,6 +59,9 @@ export async function choices(db, p, c, body, lock = false) {
     distance,
     minCapacity: q.data.minimum_capacity,
     all: true,
+    start: pickup,
+    end: schedule?.eta ?? wall(epoch(depart || pickup)+(depart ? 0 : q.data.loading)*60000),
+    point,
     lock,
     exclude: rejected.map((r) => r.driver_id),
   });
@@ -84,6 +92,9 @@ export async function choices(db, p, c, body, lock = false) {
       ...q,
       earliest,
       pickup,
+      schedule,
+      instant: !!point,
+      autoReplace: body.autoReplace === true,
       departure: depart,
       trucks: selected.trucks,
       freight: selected.freight,
@@ -112,6 +123,7 @@ export async function choices(db, p, c, body, lock = false) {
     pickup,
 
     earliest,
+    schedule,
     arrival: distance ? dateAfter(depart?.slice(0, 10) ?? day, travel) : null,
     offers,
     drivers,
