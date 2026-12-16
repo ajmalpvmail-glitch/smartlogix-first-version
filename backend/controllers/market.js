@@ -51,7 +51,7 @@ export function market(route) {
       const clauses = ["1=1"],
         args = [];
       let sql = products
-        ? "SELECT p.*,pu.unit_kg,s.sku,s.material,s.length_cm,s.width_cm,s.height_cm,s.pack_days,w.name AS warehouse,w.location,k.name AS category FROM products p LEFT JOIN cargo_specs s ON s.product_id=p.id LEFT JOIN product_units pu ON pu.product_id=p.id JOIN categories k ON k.id=p.category_id JOIN warehouses w ON w.id=p.warehouse_id"
+        ? "SELECT p.*,pu.unit_kg,pp.unit_type,s.sku,s.material,s.length_cm,s.width_cm,s.height_cm,s.pack_days,w.name AS warehouse,w.location,k.name AS category FROM products p LEFT JOIN product_packs pp ON pp.product_id=p.id LEFT JOIN cargo_specs s ON s.product_id=p.id LEFT JOIN product_units pu ON pu.product_id=p.id JOIN categories k ON k.id=p.category_id JOIN warehouses w ON w.id=p.warehouse_id"
         : "SELECT w.* FROM warehouses w";
       sql += " JOIN companies c ON c.id=w.company_id";
       if (user.role === "customer") {

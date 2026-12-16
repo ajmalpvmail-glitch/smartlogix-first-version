@@ -16,6 +16,7 @@ export const materials = [
 ];
 export const spec = z.object({
   ...dims,
+  unit_type: z.string().trim().min(1).max(32).default("Unit"),
   sku: z.string().trim().min(1).max(80).toUpperCase(),
   material: z.enum(materials),
   pack_days: z.number().int().min(0).max(365),
@@ -37,11 +38,20 @@ export async function setSpec(db, pid, data) {
   if (data.spec) {
     check(data.unit_kg, 400, "Unit weight required");
     await db.query("DELETE FROM cargo_specs WHERE product_id=?", [pid]);
-    await db.insert("cargo_specs", { product_id: pid, ...data.spec });
+    const {unit_type = "Unit", ...dims} = data.spec;
+    await db.insert("cargo_specs", { product_id: pid, ...dims });
+    await db.query("DELETE FROM product_packs WHERE product_id=?", [pid]);
+    await db.insert("product_packs", {product_id:pid, unit_type});
   }
 }
+const margin = Number(process.env.LOAD_MARGIN_PERCENT ?? 10);
+if (!Number.isFinite(margin) || margin < 0 || margin >= 100)
+  throw Error("LOAD_MARGIN_PERCENT must be between 0 and 100 (exclusive upper bound)");
+export const usable = n => Math.floor(n * (100 - margin) / 100);
 export const classes = [
+  [750, 250, 160, 100],
   [2000, 320, 175, 180],
+  [4000, 500, 200, 200],
   [5000, 500, 210, 215],
   [10000, 750, 240, 245],
   [15000, 950, 245, 255],
@@ -64,6 +74,7 @@ export function summarize(items, packing = 0) {
     100;
   const spaceCm = items.reduce((a, i) => a + volume(i) * i.quantity, 0);
   return {
+    margin,
     types: items.length,
     units,
     kg,
@@ -91,7 +102,7 @@ export function distribute(items, vehicles, gross) {
   if (!base || gross < base) return null;
   const bins = vehicles.map((v) => ({
     vehicle: v,
-    remaining: volume(v),
+    remaining: usable(volume(v)),
     net: 0,
     items: [],
   }));
@@ -111,7 +122,7 @@ export function distribute(items, vehicles, gross) {
         grid,
         Math.floor(bin.remaining / volume(item)),
         Math.floor(
-          ((v.capacity * base) / gross - bin.net + 1e-8) / item.unit_kg,
+          ((usable(v.capacity) * base) / gross - bin.net + 1e-8) / item.unit_kg,
         ),
       );
       if (n <= 0) continue;

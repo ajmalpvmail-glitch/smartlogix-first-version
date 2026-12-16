@@ -5,8 +5,10 @@ export function VehiclePicker({ r, update, load }) {
   const q = r.plan.proposal;
   const earliest = q.earliest || q.data.ready_at;
 
-  const [day, setDay] = useState(""),
-    [time, setTime] = useState(""),
+  const suggested = q.schedule?.latest || earliest;
+  const [instant, nearby] = useState(false), [autoReplace, retry] = useState(false);
+  const [day, setDay] = useState(suggested.slice(0,10)),
+    [time, setTime] = useState(suggested.slice(11)),
     [departure, setDeparture] = useState(""),
     [result, setResult] = useState(null),
     [selected, select] = useState(""),
@@ -19,7 +21,7 @@ export function VehiclePicker({ r, update, load }) {
     select("");
     fail("");
     if (!day || !time) return;
-    update("VEHICLES", { day, time, departure })
+    update("VEHICLES", { day, time, departure, instant })
       .then(({ data }) => {
         if (active) setResult(data.data);
       })
@@ -29,7 +31,7 @@ export function VehiclePicker({ r, update, load }) {
     return () => {
       active = false;
     };
-  }, [day, time, departure, reload]);
+  }, [day, time, departure, reload, instant]);
   const offers = result?.offers || [];
   const chosen = selected ? offers.find((o) => o.key === selected) : offers[0];
   const cheapest = Math.min(...offers.map((o) => o.freight));
@@ -40,7 +42,7 @@ export function VehiclePicker({ r, update, load }) {
     save(true);
     fail("");
     try {
-      await update("BOOK", { day, time, departure, vehicle: chosen.key });
+      await update("BOOK", { day, time, departure, vehicle: chosen.key, instant, autoReplace });
       await load("Pickup requested for " + day + " " + time + " IST");
     } catch (e) {
       fail(error(e));
@@ -53,6 +55,13 @@ export function VehiclePicker({ r, update, load }) {
     <section className="vehiclePicker">
       <h3>Book driver</h3>
       <p>Ready from {earliest.replace("T", " ")} IST</p>
+      {q.data.point && <label className="choice">
+        <input type="checkbox" checked={instant} disabled={saving} onChange={e=>{
+          const now=new Date(Date.now()+19800000+5*60000).toISOString().slice(0,16);
+          const next=e.target.checked?(now>earliest?now:earliest):suggested;
+          setResult(null);nearby(e.target.checked);setDay(next.slice(0,10));setTime(next.slice(11));setDeparture("");
+        }}/>Nearby pickup within 15 minutes · online drivers within 20 km
+      </label>}
       <label>
         Pickup date
         <input
@@ -96,7 +105,7 @@ export function VehiclePicker({ r, update, load }) {
         Allow {q.data.loading} minutes for loading. Leave departure blank to
         leave when loaded.
       </p>
-      {result?.arrival ? (
+      {result?.schedule ? <p>Estimated delivery {result.schedule.eta.replace("T"," ")} IST including {result.schedule.buffer} min buffer</p> : result?.arrival ? (
         <small>
           Estimated arrival {result.arrival} · Based on 300 km per day
         </small>
@@ -169,7 +178,8 @@ export function VehiclePicker({ r, update, load }) {
                           {t.name} · {t.vehicle}
                         </b>
                         <br />
-                        {t.plate} · {t.weight} / {t.capacity} kg ·{" "}
+                        {t.plate} · {t.weight} / {t.usable_kg} kg · {t.m3.toFixed(3)} / {t.usable_m3.toFixed(3)} m³ usable ·{" "}
+                        {t.nearby!=null && <>{t.nearby} km away · </>}
                         {money(t.charge)}
                       </div>
                     </div>
@@ -204,6 +214,9 @@ export function VehiclePicker({ r, update, load }) {
             Send an advance request now for {day} at {time} IST. Each selected
             driver must accept.
           </p>
+          <label className="choice"><input type="checkbox" checked={autoReplace} disabled={saving} onChange={e=>retry(e.target.checked)}/>
+            On rejection or timeout, request another fleet at the same or lower freight. This releases all trips in the group.
+          </label>
           <button disabled={saving} onClick={book}>
             Approve freight & request pickup
           </button>

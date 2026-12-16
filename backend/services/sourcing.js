@@ -1,7 +1,8 @@
+import { kmBetween, shiftFits, serviceable } from "./schedule.js";
 import { z } from "zod";
 import { check, qty, id, str } from "../validation.js";
 import { quote } from "./pricing.js";
-import { recommend, distribute, round } from "./cargo.js";
+import { recommend, distribute, round, usable, summarize } from "./cargo.js";
 import { matches, estimate, eligible } from "./drivers.js";
 import { place } from "./orders.js";
 export const india = (time = Date.now()) =>
@@ -19,7 +20,7 @@ export const distances = z
   .record(z.string(), z.number().positive().max(50000))
   .default({});
 const query =
-  "SELECT p.id AS product_id,p.name,p.warehouse_id,p.price,p.available,p.minimum,w.name AS warehouse,w.location AS pickup,u.unit_kg,s.length_cm,s.width_cm,s.height_cm,s.material,s.pack_days,s.sku FROM products p JOIN product_units u ON u.product_id=p.id JOIN cargo_specs s ON s.product_id=p.id JOIN warehouses w ON p.warehouse_id=w.id JOIN companies c ON w.company_id=c.id JOIN categories k ON k.id=p.category_id WHERE p.status='APPROVED' AND w.status='APPROVED' AND c.status='APPROVED' AND k.status='APPROVED'";
+  "SELECT p.id AS product_id,p.name,p.warehouse_id,p.price,p.available,p.minimum,w.name AS warehouse,w.location AS pickup,u.unit_kg,s.length_cm,s.width_cm,s.height_cm,s.material,s.pack_days,s.sku,COALESCE(pp.unit_type,'Unit') AS unit_type FROM products p LEFT JOIN product_packs pp ON pp.product_id=p.id JOIN product_units u ON u.product_id=p.id JOIN cargo_specs s ON s.product_id=p.id JOIN warehouses w ON p.warehouse_id=w.id JOIN companies c ON w.company_id=c.id JOIN categories k ON k.id=p.category_id WHERE p.status='APPROVED' AND w.status='APPROVED' AND c.status='APPROVED' AND k.status='APPROVED'";
 export async function allocate(db, input, autosource) {
   const want = lines.parse(input);
   check(
@@ -39,9 +40,10 @@ export async function allocate(db, input, autosource) {
     const options = autosource
       ? await db.query(
           query +
-            " AND s.sku=? AND s.material=? AND u.unit_kg=? AND s.length_cm=? AND s.width_cm=? AND s.height_cm=? ORDER BY (p.id=?) DESC,p.price,p.id",
+            " AND s.sku=? AND COALESCE(pp.unit_type,'Unit')=? AND s.material=? AND u.unit_kg=? AND s.length_cm=? AND s.width_cm=? AND s.height_cm=? ORDER BY (p.id=?) DESC,p.price,p.id",
           [
             target.sku,
+            target.unit_type,
             target.material,
             target.unit_kg,
             target.length_cm,
@@ -110,22 +112,35 @@ export async function fleet(
     lock = false,
     exclude = [],
     all = false,
+    start, end, point,
   },
 ) {
   const candidates = await db.query(
-    "SELECT d.id,d.plate,d.vehicle,d.capacity,d.location,d.destinations,d.per_km,d.per_kg,d.minimum,u.name,s.length_cm,s.width_cm,s.height_cm,s.materials" +
-      eligible.replace(
+    "SELECT d.online,d.id,d.plate,d.vehicle,d.capacity,d.location,d.destinations,d.per_km,d.per_kg,d.minimum,u.name,s.length_cm,s.width_cm,s.height_cm,s.materials" +
+      (start && !point ? eligible.replace(" AND d.online=1","") : eligible).replace(
         " WHERE",
         " JOIN load_spaces s ON d.id=s.driver_id WHERE",
       ) +
-      " AND d.capacity>=? AND LOWER(d.location)=LOWER(?) ORDER BY d.id" +
+      " AND d.capacity>=?" + (point ? "" : " AND LOWER(d.location)=LOWER(?)") + " ORDER BY d.id" +
       (lock ? " FOR UPDATE" : ""),
-    [minCapacity, pickup],
+    point ? [minCapacity] : [minCapacity, pickup],
   );
   const drivers = [];
   for (const d of candidates) {
-    if (exclude.includes(d.id) || !matches(d, { pickup, destination }))
+    if (exclude.includes(d.id) || !matches(d, { pickup:point ? null : pickup, destination }))
       continue;
+    const clearance=await db.one("SELECT * FROM vehicle_clearance WHERE driver_id=?",[d.id]);
+    if(!serviceable(clearance,(end || day).slice(0,10)))continue;
+    const shifts = await db.query("SELECT begins,ends FROM driver_shifts WHERE driver_id=?", [d.id]);
+    if (start) {
+      if ((!d.online && !shifts.length) || !shiftFits(shifts,start,end)) continue;
+    } else if (shifts.length && !shifts.some(s=>s.begins.slice(0,10)<=day && s.ends.slice(0,10)>=day)) continue;
+    if (point) {
+      const fix = await db.one("SELECT * FROM pickup_fixes WHERE driver_id=? AND measured>=?", [d.id,Date.now()-60000]);
+      if (!fix || kmBetween(point,fix)>20) continue;
+      d.nearby = round(kmBetween(point,fix));
+    }
+    if (start && await db.one("SELECT t.id FROM trips t WHERE t.driver_id=? AND t.status='STARTED' AND ?=? LIMIT 1"+(lock?" FOR UPDATE":""),[d.id,day,india().slice(0,10)]))continue;
     const busy = await db.one(
       "SELECT trip_id FROM dispatch_slots WHERE driver_id=? AND slot_day=?" +
         (lock ? " FOR UPDATE" : ""),
@@ -168,6 +183,10 @@ export async function fleet(
       capacity: d.capacity,
       vehicle: d.vehicle,
       weight,
+      usable_kg: usable(d.capacity),
+      usable_m3: usable(d.length_cm*d.width_cm*d.height_cm)/1e6,
+      m3: summarize(items).m3,
+      nearby: d.nearby,
       items,
       estimate: estimate(d, { product, distance, weight }),
     }));
@@ -179,6 +198,7 @@ export async function fleet(
   options.sort(
     (a, b) =>
       a.trucks.length - b.trucks.length ||
+      (point ? a.trucks[0].nearby - b.trucks[0].nearby : 0) ||
       (a.cost ?? Infinity) - (b.cost ?? Infinity) ||
       a.trucks[0].capacity - b.trucks[0].capacity,
   );
@@ -289,6 +309,11 @@ export async function procure(ctx) {
       manifest: JSON.stringify(s.items),
       distance_km: s.distance,
     });
+    if (body.required_at && body.checkout.method === "TRANSPORT") {
+      const required_at = z.iso.datetime({local:true,precision:-1}).parse(body.required_at);
+      check(required_at > india(),400,"Select a future delivery time (IST)");
+      await db.insert("delivery_targets",{order_id:id,required_at});
+    }
     orders.push(id);
   }
   return { batch_id, orders, total };

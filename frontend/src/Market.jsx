@@ -166,7 +166,7 @@ export function Market({
                   <Rates p={r} />
                   {r.sku && (
                     <p>
-                      {r.sku} · {r.length_cm} × {r.width_cm} × {r.height_cm} cm
+                      {r.sku} · {r.unit_type || "Unit"} · {(r.length_cm*r.width_cm*r.height_cm/1e6).toFixed(4)} m³ · {r.length_cm} × {r.width_cm} × {r.height_cm} cm
                       · {r.pack_days} packing days
                     </p>
                   )}
