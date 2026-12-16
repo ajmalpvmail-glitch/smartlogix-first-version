@@ -15,34 +15,31 @@ export const materials = [
   "CHILLED",
 ];
 export const spec = z.object({
-  ...dims,
+  // The original NOT NULL catalog uses zero for an unmeasured dimension.
+  length_cm: dimension.optional().default(0),
+  width_cm: dimension.optional().default(0),
+  height_cm: dimension.optional().default(0),
   unit_type: z.string().trim().min(1).max(32).default("Unit"),
   sku: z.string().trim().min(1).max(80).toUpperCase(),
   material: z.enum(materials),
-  pack_days: z.number().int().min(0).max(365),
+  pack_days: z.number().int().min(0).max(365).optional().default(-1),
 });
 export const space = z.object({
   ...dims,
   materials: z.array(z.enum(materials)).min(1).max(materials.length),
 });
 export async function setSpec(db, pid, data) {
-  if (
-    data.spec === undefined &&
-    (await db.one("SELECT product_id FROM cargo_specs WHERE product_id=?", [
-      pid,
-    ]))
-  ) {
-    check(data.unit_kg !== null, 400, "Weight required for planned products");
-    return;
-  }
   if (data.spec) {
-    check(data.unit_kg, 400, "Unit weight required");
     await db.query("DELETE FROM cargo_specs WHERE product_id=?", [pid]);
     const {unit_type = "Unit", ...dims} = data.spec;
     await db.insert("cargo_specs", { product_id: pid, ...dims });
     await db.query("DELETE FROM product_packs WHERE product_id=?", [pid]);
     await db.insert("product_packs", {product_id:pid, unit_type});
   }
+}
+export function incomplete(i) {
+  return !(i.unit_kg > 0 && i.length_cm > 0 && i.width_cm > 0 && i.height_cm > 0)
+    || i.pack_days == null || i.pack_days < 0;
 }
 const margin = Number(process.env.LOAD_MARGIN_PERCENT ?? 10);
 if (!Number.isFinite(margin) || margin < 0 || margin >= 100)
@@ -98,6 +95,7 @@ export function fits(v, i) {
 // Pack whole selling units, longest first. Retain each unit's declared orientation.
 // Mixed loads use a volume bound and require physical verification at loading.
 export function distribute(items, vehicles, gross) {
+  if (items.some(incomplete)) return null;
   const base = summarize(items).kg;
   if (!base || gross < base) return null;
   const bins = vehicles.map((v) => ({
@@ -143,6 +141,12 @@ export function distribute(items, vehicles, gross) {
     }));
 }
 export function recommend(items, packing = 0) {
+  if (items.some(incomplete)) return {
+    pending:true, options:[], types:items.length,
+    units:items.reduce((n,i)=>n+i.quantity,0),
+    days:items.some(i=>i.pack_days==null || i.pack_days<0) ? null : Math.max(...items.map(i=>i.pack_days)),
+    gross:null, kg:null, m3:null
+  };
   const summary = summarize(items, packing);
   const options = [];
   for (const vehicle of classes) {

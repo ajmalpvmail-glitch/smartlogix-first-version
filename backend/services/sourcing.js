@@ -2,7 +2,7 @@ import { kmBetween, shiftFits, serviceable } from "./schedule.js";
 import { z } from "zod";
 import { check, qty, id, str } from "../validation.js";
 import { quote } from "./pricing.js";
-import { recommend, distribute, round, usable, summarize } from "./cargo.js";
+import { recommend, distribute, round, usable, summarize, incomplete } from "./cargo.js";
 import { matches, estimate, eligible } from "./drivers.js";
 import { place } from "./orders.js";
 export const india = (time = Date.now()) =>
@@ -20,7 +20,7 @@ export const distances = z
   .record(z.string(), z.number().positive().max(50000))
   .default({});
 const query =
-  "SELECT p.id AS product_id,p.name,p.warehouse_id,p.price,p.available,p.minimum,w.name AS warehouse,w.location AS pickup,u.unit_kg,s.length_cm,s.width_cm,s.height_cm,s.material,s.pack_days,s.sku,COALESCE(pp.unit_type,'Unit') AS unit_type FROM products p LEFT JOIN product_packs pp ON pp.product_id=p.id JOIN product_units u ON u.product_id=p.id JOIN cargo_specs s ON s.product_id=p.id JOIN warehouses w ON p.warehouse_id=w.id JOIN companies c ON w.company_id=c.id JOIN categories k ON k.id=p.category_id WHERE p.status='APPROVED' AND w.status='APPROVED' AND c.status='APPROVED' AND k.status='APPROVED'";
+  "SELECT p.id AS product_id,p.name,p.warehouse_id,p.price,p.available,p.minimum,w.name AS warehouse,w.location AS pickup,u.unit_kg,s.length_cm,s.width_cm,s.height_cm,s.material,s.pack_days,s.sku,COALESCE(pp.unit_type,'Unit') AS unit_type FROM products p LEFT JOIN product_packs pp ON pp.product_id=p.id LEFT JOIN product_units u ON u.product_id=p.id JOIN cargo_specs s ON s.product_id=p.id JOIN warehouses w ON p.warehouse_id=w.id JOIN companies c ON w.company_id=c.id JOIN categories k ON k.id=p.category_id WHERE p.status='APPROVED' AND w.status='APPROVED' AND c.status='APPROVED' AND k.status='APPROVED'";
 export async function allocate(db, input, autosource) {
   const want = lines.parse(input);
   check(
@@ -37,7 +37,7 @@ export async function allocate(db, input, autosource) {
       409,
       "This item needs dimensions and weight from its warehouse",
     );
-    const options = autosource
+    const options = autosource && !incomplete(target)
       ? await db.query(
           query +
             " AND s.sku=? AND COALESCE(pp.unit_type,'Unit')=? AND s.material=? AND u.unit_kg=? AND s.length_cm=? AND s.width_cm=? AND s.height_cm=? ORDER BY (p.id=?) DESC,p.price,p.id",
@@ -213,9 +213,9 @@ export async function preview({ db, body }) {
     check(s.summary.gross <= 1000000, 400, "Split very large orders");
     s.total = goods(s.items);
     s.distance = km[s.warehouse_id] ?? null;
-    s.ready = dateAfter(india().slice(0, 10), s.summary.days);
+    s.ready = s.summary.days==null ? null : dateAfter(india().slice(0, 10), s.summary.days);
   }
-  const latest = sites
+  const latest = sites.some(s=>!s.ready) ? null : sites
     .map((s) => s.ready)
     .sort()
     .at(-1);
@@ -226,7 +226,7 @@ export async function preview({ db, body }) {
     for (const s of sites) {
       const day = mode === "COMBINED" ? latest : s.ready;
       const exclude = used.get(day) ?? [];
-      const option = await fleet(db, {
+      const option = s.summary.pending || !day ? null : await fleet(db, {
         ...s,
         destination,
         day,
@@ -235,7 +235,7 @@ export async function preview({ db, body }) {
       });
       if (option)
         used.set(day, [...exclude, ...option.trucks.map((x) => x.driver_id)]);
-      const arrival = s.distance
+      const arrival = day && s.distance
         ? dateAfter(day, Math.max(0, Math.ceil(s.distance / 300) - 1))
         : null;
       legs.push({
@@ -294,6 +294,7 @@ export async function procure(ctx) {
     }));
     const { id } = await place({
       ...ctx,
+      plannedCheckout: true,
       body: {
         items,
         checkout: body.checkout,

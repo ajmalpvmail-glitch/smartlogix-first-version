@@ -10,8 +10,8 @@ export const cargoFields = [
   ["unit_type", "Unit (bag, carton, box…)","text",true],
   ["sku", "Shared SKU · same item and pack size"],
   ["material", "Material", materials.map((m) => [m, m])],
-  ...dims,
-  ["pack_days", "Packing days", "number", false, 0],
+  ...dims.map(field=>[...field,true]),
+  ["pack_days", "Packing days", "number", true, 0],
 ];
 export function payload(data) {
   const {
@@ -73,7 +73,8 @@ export function Space({ d, act }) {
 }
 const num = (n) =>
   Number(n.toFixed(3)).toLocaleString("en-IN", { maximumFractionDigits: 3 });
-export function Summary({ s }) {
+export function Summary({ s, transport=true }) {
+  if (s.pending) return <p className="notice">{s.units} units · Warehouse measurements pending. Truck and freight estimates will follow.</p>;
   const best = s.options[0];
   return (
     <div className="cargoSummary">
@@ -84,10 +85,10 @@ export function Summary({ s }) {
         <b>{num(s.gross)} kg</b>
       </header>
       <small>
-        {num(s.kg)} kg goods + {num(s.packing)} kg packing · {num(s.m3)} m³
+        {s.packing>0 && <>{num(s.kg)} kg goods + {num(s.packing)} kg extra packaging · </>}{num(s.m3)} m³
         {s.margin != null && <> · {s.margin}% payload and space reserve</>}
       </small>
-      {best ? (
+      {!transport ? null : best ? (
         <>
           <p>
             Recommended · {best.count} × {best.capacity / 1000} t{" "}
@@ -223,11 +224,11 @@ export function Compare({ cart, user, put, close, load }) {
               {s.items.map((i) => (
                 <p key={i.product_id}>
                   {i.name} · {i.quantity} {i.unit_type} × {money(i.price)} ·{" "}
-                  {num(i.unit_kg * i.quantity)} kg
+                  {i.unit_kg ? num(i.unit_kg * i.quantity)+" kg" : "Weight pending"}
                 </p>
               ))}
-              <Summary s={s.summary} />
-              <p>Estimated packing · {s.summary.days} days</p>
+              <Summary s={s.summary} transport={shipping} />
+              {s.summary.days!=null && <p>Estimated packing · {s.summary.days} days</p>}
               {maps && shipping && (
                 <button disabled={busy} onClick={() => routeDistance(s)}>
                   Get truck distance
@@ -276,7 +277,7 @@ export function Compare({ cart, user, put, close, load }) {
                     : "Coordinated pickups after all are ready"}
                   {option.legs.map((l, i) => (
                     <p key={i}>
-                      {l.warehouse} · Pickup {l.day}
+                      {l.warehouse} · Pickup {l.day || "pending"}
                       {shipping &&
                         " · " +
                           (l.arrival

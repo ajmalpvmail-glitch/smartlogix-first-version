@@ -76,19 +76,20 @@ export async function saveCheckout(
   order_id,
   warehouse_id,
   calculated,
+  plannedCheckout=false,
 ) {
   const data = checkout.parse(body);
   const today = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
   if (data.required_date)
     check(data.required_date >= today, 400, "Choose today or a future date");
-  const weight = calculated == null ? data.weight : Math.ceil(calculated / 100);
+  const weight = calculated == null ? (plannedCheckout ? null : data.weight) : Math.ceil(calculated / 100);
   if (data.method === "TRANSPORT") {
     check(
-      data.address && data.destination && weight,
+      data.address && data.destination && (weight || plannedCheckout),
       400,
       "Enter city, delivery address and shipment weight",
     );
-    qty.parse(weight);
+    if (weight != null) qty.parse(weight);
   }
   const site = await db.one(
     "SELECT w.name AS site_name,w.location AS pickup,c.name AS seller_name FROM warehouses w JOIN companies c ON w.company_id=c.id WHERE w.id=?",

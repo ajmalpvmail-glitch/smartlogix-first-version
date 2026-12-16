@@ -1,11 +1,11 @@
 import { timing, epoch, serviceable } from "./schedule.js";
-import { choices, quoteTrucks } from "./vehicles.js";
+import { choices } from "./vehicles.js";
 import { z } from "zod";
 import { check, id, qty, money } from "../validation.js";
 import { move, product } from "./inventory.js";
 import { latest, lockOrder, record, releaseStock } from "./fulfillment.js";
 import { fleet, india, goods, amount } from "./sourcing.js";
-import { recommend, round, distribute } from "./cargo.js";
+import { recommend, round, distribute, incomplete } from "./cargo.js";
 import { eligible } from "./drivers.js";
 function offerSeconds() {
   const seconds=Number(process.env.OFFER_TTL_SECONDS || 120);
@@ -16,13 +16,17 @@ const planInput = z.object({
   travel_minutes: z.number().int().positive().max(43200).optional(),
   point: z.object({lat:z.number().min(-90).max(90),lon:z.number().min(-180).max(180)}).optional(),
   ready_at: z.iso.datetime({ local: true, precision: -1 }),
-  pack_days: z.number().int().min(0).max(365),
+  measurements: z.record(z.string(),z.object({
+    unit_kg: money.optional(),
+    length_cm: z.number().int().min(1).max(5000).optional(),
+    width_cm: z.number().int().min(1).max(5000).optional(),
+    height_cm: z.number().int().min(1).max(5000).optional(),
+    pack_days: z.number().int().min(0).max(365).optional(),
+  })).default({}),
   loading: z.number().int().min(1).max(1440),
-  packing: amount,
-  minimum_capacity: z.number().int().min(0).max(1000000),
+  packing: amount.default(0),
   message: z.string().trim().max(500).default(""),
-  fare: money.optional(),
-  distance: money.optional(),
+
   quantities: z.array(qty).optional(),
 });
 const message = z.string().trim().min(1).max(500);
@@ -89,6 +93,35 @@ export function openWindow(data, now = Date.now()) {
 async function build(db, o, p, c, body, lock = false) {
   const data = planInput.parse(body);
   const day = data.ready_at.slice(0, 10);
+  // Only a missing catalog value can be supplied by the packing form.
+  for(const item of p.manifest.filter(incomplete)) {
+    const saved = await db.one(
+      "SELECT s.*,u.unit_kg FROM cargo_specs s LEFT JOIN product_units u ON u.product_id=s.product_id WHERE s.product_id=?"+(lock?" FOR UPDATE":""),
+      [item.product_id]);
+    check(saved && saved.sku===item.sku,409,"Product changed. Review the order before packing.");
+    const supplied=data.measurements[item.product_id] || {};
+    for(const key of ["unit_kg","length_cm","width_cm","height_cm","pack_days"]){
+      const known=n=>key==="pack_days" ? n!=null && n>=0 : n>0;
+      if(known(item[key]))continue;
+      if(known(saved[key]) && supplied[key]!=null)
+        check(saved[key]===supplied[key],409,"Update the measurements to match the current product.");
+      item[key]=known(saved[key]) ? saved[key] : supplied[key];
+    }
+    check(!incomplete(item),400,"Complete the missing measurements for "+item.name);
+    if(lock){
+      if(!saved.unit_kg){
+        await db.query("DELETE FROM product_units WHERE product_id=? AND unit_kg IS NULL",[item.product_id]);
+        await db.insert("product_units",{product_id:item.product_id,unit_kg:item.unit_kg});
+      }
+      for(const key of ["length_cm","width_cm","height_cm","pack_days"]){
+        const missing=key==="pack_days"?-1:0;
+        if(saved[key]===missing)await db.query("UPDATE cargo_specs SET "+key+"=? WHERE product_id=? AND "+key+"=?",[item[key],item.product_id,missing]);
+      }
+    }
+  }
+  delete data.measurements;
+  data.minimum_capacity=0;
+  data.distance=p.distance_km ?? undefined;
   check(
     data.ready_at >= india(),
     400,
@@ -112,6 +145,7 @@ async function build(db, o, p, c, body, lock = false) {
     return { ...item, quantity, price };
   });
   const summary = recommend(items, data.packing);
+  data.pack_days=summary.days;
   const gross = p.actual_kg ?? summary.gross;
   check(gross >= summary.kg && gross <= 1000000, 400, "Invalid packed weight");
   const total = changed ? goods(items) : o.total;
@@ -127,8 +161,9 @@ async function build(db, o, p, c, body, lock = false) {
         lock,
       })
     : null;
-  const fare = transport ? (data.fare ?? option?.cost ?? null) : 0;
-  const trucks = option && fare ? quoteTrucks(option, data.fare) : [];
+  const fare = transport ? (option?.cost ?? null) : 0;
+  // Driver identities are only needed when the buyer selects an actual booking.
+  const trucks = [];
   return {
     data,
     schedule: timing(data,data.distance ?? p.distance_km,p.required_at),
@@ -138,7 +173,7 @@ async function build(db, o, p, c, body, lock = false) {
     gross,
     trucks,
     freight: fare,
-    estimated: transport && !data.fare,
+    estimated: transport,
     packing: data.packing,
   };
 }
@@ -286,6 +321,19 @@ export async function packing({ db, user, params, body }) {
     }
     return choices(db, p, c, body);
   }
+  if (action === "DISTANCE") {
+    check(buyer && c.method==="TRANSPORT" && !p.distance_km && p.phase!=="LOADING" && !(await active(db,oid)).length);
+    const distance_km=money.parse(body.distance);
+    check(distance_km<=50000,400,"Check route distance");
+    const q=p.proposal;
+    if(q){
+      q.data.distance=distance_km;
+      q.schedule=timing(q.data,distance_km,p.required_at);
+    }
+    await save(db,p,{distance_km,proposal:q?JSON.stringify(q):null});
+    await send(db,p,user.id,"Delivery distance updated");
+    return true;
+  }
   if (action === "RETARGET") {
     check(buyer && c.method==="TRANSPORT" && !["LOADING","IN_TRANSIT"].includes(p.phase) && !(await active(db,oid)).length);
     const required_at = z.iso.datetime({local:true,precision:-1}).parse(body.required_at);
@@ -309,7 +357,7 @@ export async function packing({ db, user, params, body }) {
     await db.update("orders", oid, { status: "CANCELLED" });
     await save(db, p, { phase: "CANCELLED" });
     await send(db, p, user.id, "Order cancelled");
-  } else if (action === "PROPOSE") {
+  } else if (action === "PROPOSE" || action === "PREVIEW") {
     check(seller);
     check(
       o.status === "ACCEPTED" &&
@@ -317,9 +365,11 @@ export async function packing({ db, user, params, body }) {
       409,
       "Accept the goods offer before planning",
     );
-    const q = await build(db, o, p, c, body);
+    const q = await build(db, o, p, c, body, action==="PROPOSE");
+    if(action==="PREVIEW")return q;
     await save(db, p, {
       phase: "PROPOSED",
+      manifest: JSON.stringify(p.manifest),
       note: q.data.message,
       ready_at: q.data.ready_at,
       proposal: JSON.stringify(q),
@@ -376,7 +426,7 @@ export async function packing({ db, user, params, body }) {
     await send(db, p, user.id, "Packed · waiting for final weight");
   } else if (action === "VERIFY") {
     check(seller && p.phase === "READY");
-    const kg = money.parse(body.actual_kg);
+    const kg = money.parse(body.actual_kg ?? p.proposal.gross);
     check(
       kg >= p.proposal.summary.kg && kg <= 1000000,
       400,

@@ -64,7 +64,7 @@ export function Market({
           ["name", "Product name"],
           ["category_id", "Category", categories],
           price("price", "Unit price (₹)"),
-          price("unit_kg", "Weight per unit (kg)"),
+          price("unit_kg", "Weight per packed unit (kg)", true),
           ...cargoFields,
           ["minimum", "Minimum units", "number"],
           ...(!modal?.r?.id
@@ -166,8 +166,9 @@ export function Market({
                   <Rates p={r} />
                   {r.sku && (
                     <p>
-                      {r.sku} · {r.unit_type || "Unit"} · {(r.length_cm*r.width_cm*r.height_cm/1e6).toFixed(4)} m³ · {r.length_cm} × {r.width_cm} × {r.height_cm} cm
-                      · {r.pack_days} packing days
+                      {r.sku} · {r.unit_type || "Unit"} · {r.length_cm && r.width_cm && r.height_cm
+                        ? (r.length_cm*r.width_cm*r.height_cm/1e6).toFixed(4)+" m³ · "+r.length_cm+" × "+r.width_cm+" × "+r.height_cm+" cm"
+                        : "Dimensions pending"} · {r.pack_days == null ? "Packing time pending" : r.pack_days+" packing days"}
                     </p>
                   )}
                   <p className={r.available <= r.minimum ? "low" : ""}>

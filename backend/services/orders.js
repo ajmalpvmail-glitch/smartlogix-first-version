@@ -12,7 +12,7 @@ const offer = z.object({
   total: money,
   message: z.string().max(500).optional(),
 });
-export async function place({ db, user, body }) {
+export async function place({ db, user, body, plannedCheckout=false }) {
   const lines = z
     .array(z.object({ product_id: id, quantity: qty }))
     .min(1)
@@ -63,7 +63,7 @@ export async function place({ db, user, body }) {
     proposer: user.id,
   });
   if (body.checkout !== undefined)
-    await saveCheckout(db, user, body.checkout, order_id, warehouse_id, weight);
+    await saveCheckout(db, user, body.checkout, order_id, warehouse_id, weight, plannedCheckout);
   for (const line of lines)
     await db.insert("order_items", { order_id, ...line });
   await db.insert("offers", { order_id, actor: user.id, ...proposal });

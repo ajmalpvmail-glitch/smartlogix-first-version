@@ -14,6 +14,77 @@ const stages = [
   "IN_TRANSIT",
   "DELIVERED",
 ];
+const measurements = [
+  ["unit_kg","Weight per packed unit (kg)",0.01],
+  ["length_cm","Length (cm)",1],
+  ["width_cm","Width (cm)",1],
+  ["height_cm","Height (cm)",1],
+  ["pack_days","Packing days",0],
+];
+function Proposal({p,transport,update,send}) {
+  const [preview,setPreview]=useState(null);
+  const previous=p.proposal?.data;
+  const missing=p.manifest.flatMap(item=>measurements
+    .filter(([key,,min])=>item[key]==null || item[key]<min)
+    .map(([key,label,min])=>({id:item.product_id,key,label:item.name+" · "+label,min})));
+  return <section>
+    <h3>Confirm packing</h3>
+    {p.manifest.map(i=><p key={i.product_id}>
+      <b>{i.name}</b> · {i.quantity} {i.unit_type || "units"}
+      {i.unit_kg>0 && <> × {i.unit_kg} kg = {Number((i.quantity*i.unit_kg).toFixed(2))} kg</>}
+      {i.pack_days!=null && i.pack_days>=0 && <> · {i.pack_days} packing days</>}
+    </p>)}
+    {missing.length>0 && <p>Complete missing product details below. They will be saved when you send the plan.</p>}
+    <div onChange={()=>setPreview(null)}>
+      <Form
+        fields={[
+          ...missing.map(f=>[f.key+"_"+f.id,f.label,"number",false,f.min]),
+          ["ready_at","Packing complete by (IST)","datetime-local"],
+          ["message","Note to customer","textarea",true]
+        ]}
+        initial={{ready_at:p.ready_at || "",message:previous?.message}}
+        submit={transport?"Preview truck suggestion":"Preview pickup plan"}
+        save={async data=>{
+          const values={};
+          for(const f of missing){
+            values[f.id] ??= {};
+            values[f.id][f.key]=data[f.key+"_"+f.id];
+          }
+          const input={
+            measurements:values, ready_at:data.ready_at, message:data.message,
+            loading:data.loading,point:previous?.point,
+            quantities:p.manifest.map(i=>data["units"+i.product_id])
+          };
+          if(data.pin){
+            const parts=data.pin.split(",").map(v=>v.trim());
+            if(parts.length!==2 || parts.some(v=>!v || !Number.isFinite(Number(v))))throw Error("Enter latitude, longitude");
+            input.point={lat:Number(parts[0]),lon:Number(parts[1])};
+          } else delete input.point;
+          const response=await update("PREVIEW",input);
+          setPreview({input,result:response.data.data});
+        }}>
+        <details>
+          <summary>Adjust quantities or loading time</summary>
+          {p.manifest.map((i,index)=><label key={i.product_id}>{i.name} · reserved {i.quantity}
+            <input name={"units"+i.product_id} type="number" required min={i.minimum} max={i.quantity}
+              defaultValue={previous?.quantities?.[index] ?? i.quantity}/>
+          </label>)}
+          <label>Loading minutes<input name="loading" type="number" min="1" max="1440" required defaultValue={previous?.loading ?? 30}/></label>
+          {transport && <label>Warehouse pin for nearby pickup (optional)
+            <input name="pin" placeholder="Latitude, longitude" defaultValue={previous?.point?previous.point.lat+", "+previous.point.lon:""}/>
+          </label>}
+        </details>
+      </Form>
+    </div>
+    {preview && <article className="shipment">
+      <h3>{transport?"Truck suggestion for customer":"Pickup summary"}</h3>
+      <Summary s={preview.result.summary} transport={transport}/>
+      {preview.result.schedule?.late && <p role="alert">This plan misses the delivery deadline. The customer will need to revise the time.</p>}
+      {transport && <p>The customer selects the vehicle and approves the freight. Sending this suggestion does not reserve a driver.</p>}
+      <Form submit={transport?"Send suggestion to customer":"Send pickup plan"} save={()=>send("PROPOSE")(preview.input)}/>
+    </article>}
+  </section>;
+}
 export function Packing({ r, user, load, act }) {
   const p = r.plan,
     q = p.proposal;
@@ -59,7 +130,10 @@ export function Packing({ r, user, load, act }) {
           </span>
         ))}
       </div>
-      <Summary s={phase === "PROPOSED" ? q.summary : p.summary} />
+      {!showPlan && <Summary s={phase === "PROPOSED" ? q.summary : p.summary} transport={transport}/>}
+      {buyer && transport && !p.distance_km && !slots.length && !["CANCELLED","DELIVERED","LOADING","IN_TRANSIT"].includes(phase) &&
+        <Form fields={[price("distance","Route distance (km)")]} submit="Save route for freight estimate" save={send("DISTANCE")}/>}
+
       {transport && p.required_at && <p><b>Deliver by {p.required_at.replace("T"," ")} IST</b></p>}
       {transport && q && p.ready_at && (q.schedule ? <div className="notice">
         <p>{q.schedule.travel} min travel + {q.schedule.buffer} min buffer · Estimated arrival {q.schedule.eta.replace("T"," ")} IST</p>
@@ -137,8 +211,7 @@ export function Packing({ r, user, load, act }) {
           )}
           {phase === "PROPOSED" && buyer && transport && (
             <p>
-              Accepting this plan only approves packing. Book a driver
-              separately when you are ready.
+              Review the suggested truck above. Accept the packing plan to choose an available vehicle, pickup time and freight.
             </p>
           )}
         </div>
@@ -164,74 +237,7 @@ export function Packing({ r, user, load, act }) {
           )}
         </div>
       ))}
-      {showPlan && (
-        <details open={phase !== "PROPOSED"}>
-          <summary>Confirm packing details</summary>
-          <p>
-            The customer chooses the pickup date and vehicle. Adjust reserved
-            quantities if needed. Any revision needs customer approval. Set the
-            date and time when packing will be complete.
-          </p>
-          <Form
-            key={p.revision}
-            fields={[
-              ...p.manifest.map((i) => [
-                "units" + i.product_id,
-                i.name + " · max " + i.quantity,
-                "number",
-                false,
-                i.minimum,
-              ]),
-              ["pack_days", "Packing days", "number", false, 0],
-              ["ready_at", "Packing completion (IST)", "datetime-local"],
-              ["packing", "Packing weight (kg)", "number", false, 0],
-              ["loading", "Loading duration (minutes)", "number"],
-              ...(transport
-                ? [
-                    [
-                      "minimum_capacity",
-                      "Minimum vehicle payload (kg) · 0 for automatic",
-                      "number",
-                      false,
-                      0,
-                    ],
-                    ["travel_minutes","Travel minutes · defaults to 40 km/h","number",true],
-                    ["buffer","Traffic buffer (minutes)","number",false,0],
-                    ["pin","Warehouse latitude, longitude for nearby dispatch","text",true],
-                    price("distance", "Route distance (km)", true),
-                    price("fare", "Agreed total transport charge (₹)", true),
-                  ]
-                : []),
-              ["message", "Message to customer", "textarea", true],
-            ]}
-            initial={{
-              pack_days: p.summary.days,
-              loading: 30,
-              buffer: 30,
-              pin: q?.data.point ? q.data.point.lat+", "+q.data.point.lon : "",
-              packing: 0,
-              minimum_capacity: 0,
-              distance: p.distance_km,
-              ...q?.data,
-              ready_at: p.ready_at || "",
-              ...Object.fromEntries(
-                p.manifest.map((i) => ["units" + i.product_id, i.quantity]),
-              ),
-            }}
-            submit="Send packing plan"
-            save={({pin,...data}) => {
-              const parts=pin?.split(",").map(x=>x.trim());
-              if(pin && (parts.length!==2 || parts.some(x=>!x || !Number.isFinite(Number(x)))))throw Error("Enter latitude, longitude");
-              return send("PROPOSE")({
-                point:pin?{lat:Number(parts[0]),lon:Number(parts[1])}:undefined,
-                minimum_capacity: 0,
-                ...data,
-                quantities: p.manifest.map((i) => data["units" + i.product_id]),
-              });
-            }}
-          />
-        </details>
-      )}
+      {showPlan && <Proposal key={p.revision} {...{p,transport,update,send}}/>}
       {buyer && phase === "PROPOSED" && (
         <>
           {transport ? (
@@ -268,8 +274,9 @@ export function Packing({ r, user, load, act }) {
           )}
           {phase === "READY" && (
             <Form
+              initial={{actual_kg:q.gross}}
               fields={[
-                price("actual_kg", "Measured gross weight (kg)"),
+                price("actual_kg", "Packed total (kg) · change only if measured weight differs"),
                 ["photo", "Packed goods photo", "file", true],
               ]}
               submit="Verify final weight"

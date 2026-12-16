@@ -379,7 +379,7 @@ if (process.env.RUN_MYSQL !== "yes")
     await d.patch("/api/drivers/me").send({online:false}).expect(200);
     await action(buyer,"RETARGET",{required_at:shift.ends});
     await action(owner,"PROPOSE",{ready_at:shift.begins,pack_days:1,loading:30,packing:5,
-      distance:120,minimum_capacity:0,quantities:[8]});
+      travel_minutes:180,minimum_capacity:0,quantities:[8]});
     await action(buyer,"CONFIRM");
     const when={day:"2098-01-01",time:"06:00"};
     await action(buyer,"VEHICLES",{...when,time:"06:01"},409);
