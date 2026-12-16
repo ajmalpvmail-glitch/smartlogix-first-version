@@ -1,0 +1,42 @@
+name: Wholesale verification
+on:
+  push:
+    branches: [feature/wholesale-scheduling]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: logitrack_test
+          MYSQL_ROOT_PASSWORD: ephemeral_ci
+          MYSQL_USER: pilot
+          MYSQL_PASSWORD: pilot_ci_only
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping -h 127.0.0.1" --health-interval=5s --health-timeout=5s --health-retries=30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npm test
+        if: success() || failure()
+      - run: node --test tests/packing.test.js
+        if: success() || failure()
+        env:
+          RUN_MYSQL: "yes"
+          DB_NAME: logitrack_test
+          DB_HOST: 127.0.0.1
+          DB_USER: pilot
+          DB_PASSWORD: pilot_ci_only
+          DB_LOCAL_AUTH: "true"
