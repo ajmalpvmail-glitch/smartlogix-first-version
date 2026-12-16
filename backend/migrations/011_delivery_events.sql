@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS event_outbox (
+ id INT AUTO_INCREMENT PRIMARY KEY, channel VARCHAR(24) NOT NULL, payload TEXT NOT NULL, attempts INT NOT NULL DEFAULT 0, next_at BIGINT NOT NULL DEFAULT 0, INDEX due_events(next_at)
+);
+CREATE TABLE IF NOT EXISTS route_reports (
+ trip_id INT PRIMARY KEY, town VARCHAR(120) NOT NULL, reported_at BIGINT NOT NULL, remaining_km DECIMAL(10,2), FOREIGN KEY(trip_id) REFERENCES trips(id)
+);

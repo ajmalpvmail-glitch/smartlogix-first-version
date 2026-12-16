@@ -1,0 +1,59 @@
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:-logitrack}
+      MYSQL_USER: ${DB_USER:-logitrack}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD}
+    volumes:
+      - data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      DB_HOST: mysql
+      SIGNALR_ENDPOINT: "${SIGNALR_ENDPOINT:-}"
+      SIGNALR_KEY: "${SIGNALR_KEY:-}"
+      SERVICE_BUS_CONNECTION: "${SERVICE_BUS_CONNECTION:-}"
+      SERVICE_BUS_QUEUE: "${SERVICE_BUS_QUEUE:-}"
+      COMMUNICATION_CONNECTION: "${COMMUNICATION_CONNECTION:-}"
+      EMAIL_SENDER: "${EMAIL_SENDER:-}"
+      ENABLE_NOTIFICATION_EMAIL: "${ENABLE_NOTIFICATION_EMAIL:-}"
+      BLOB_CONNECTION: "${BLOB_CONNECTION:-}"
+      BLOB_CONTAINER: "${BLOB_CONTAINER:-}"
+      AZURE_MAPS_KEY: "${AZURE_MAPS_KEY:-}"
+      APPLICATIONINSIGHTS_CONNECTION_STRING: "${APPLICATIONINSIGHTS_CONNECTION_STRING:-}"
+      PACKING_TIMER_MODE: "${PACKING_TIMER_MODE:-}"
+      PACKING_TIMER_SECRET: "${PACKING_TIMER_SECRET:-}"
+      DB_USER: ${DB_USER:-logitrack}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      DB_NAME: ${DB_NAME:-logitrack}
+      DB_LOCAL_AUTH: "true"
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+    depends_on:
+      mysql:
+        condition: service_healthy
+    command: ["sh","-c","node backend/migrate.js && exec node backend/server.js"]
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3000/ready').then(r=>process.exit(r.ok?0:1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-18081}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+volumes:
+  data:

@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS rates (
+id INT AUTO_INCREMENT PRIMARY KEY, driver_id INT NOT NULL, product VARCHAR(120) NOT NULL, price DECIMAL(12,2) NOT NULL,
+FOREIGN KEY(driver_id) REFERENCES drivers(id), UNIQUE(driver_id,product)
+);

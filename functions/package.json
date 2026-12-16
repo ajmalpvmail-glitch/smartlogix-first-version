@@ -1,0 +1,9 @@
+{
+  "name": "smartlogix-reminders",
+  "private": true,
+  "type": "module",
+  "main": "reminders.js",
+  "dependencies": {
+    "@azure/functions": "^4.7.0"
+  }
+}

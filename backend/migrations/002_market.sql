@@ -1,0 +1,16 @@
+CREATE TABLE IF NOT EXISTS warehouses (
+id INT AUTO_INCREMENT PRIMARY KEY, company_id INT NOT NULL, name VARCHAR(120) NOT NULL, location VARCHAR(120) NOT NULL, details TEXT, photo MEDIUMTEXT NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+FOREIGN KEY(company_id) REFERENCES companies(id), INDEX locations(status,location)
+);
+CREATE TABLE IF NOT EXISTS categories (
+id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(120) UNIQUE NOT NULL, status VARCHAR(20) DEFAULT 'APPROVED'
+);
+CREATE TABLE IF NOT EXISTS products (
+id INT AUTO_INCREMENT PRIMARY KEY, warehouse_id INT NOT NULL, category_id INT NOT NULL, name VARCHAR(120) NOT NULL, photo MEDIUMTEXT NOT NULL,
+price DECIMAL(12,2) NOT NULL, minimum INT NOT NULL, available INT NOT NULL DEFAULT 0, reserved INT NOT NULL DEFAULT 0, status VARCHAR(20) NOT NULL DEFAULT 'APPROVED',
+FOREIGN KEY(warehouse_id) REFERENCES warehouses(id), FOREIGN KEY(category_id) REFERENCES categories(id), CHECK(available>=0 AND reserved>=0), INDEX listing(status,name)
+);
+CREATE TABLE IF NOT EXISTS movements (
+id INT AUTO_INCREMENT PRIMARY KEY, product_id INT NOT NULL, actor INT NOT NULL, reason VARCHAR(30) NOT NULL, available_delta INT NOT NULL, reserved_delta INT NOT NULL,
+FOREIGN KEY(product_id) REFERENCES products(id), FOREIGN KEY(actor) REFERENCES users(id)
+);
