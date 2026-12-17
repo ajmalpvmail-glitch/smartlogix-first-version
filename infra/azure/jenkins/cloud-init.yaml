@@ -1,0 +1,13 @@
+#cloud-config
+package_update: true
+packages:
+  - docker.io
+runcmd:
+  - |
+    set -eu
+    systemctl enable --now docker
+    docker volume create smartlogix-jenkins-data
+    docker run -d --name smartlogix-jenkins --restart unless-stopped \
+      -p 127.0.0.1:9090:8080 \
+      -v smartlogix-jenkins-data:/var/jenkins_home \
+      jenkins/jenkins:lts-jdk21
