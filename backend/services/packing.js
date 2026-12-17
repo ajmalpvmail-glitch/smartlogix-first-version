@@ -386,8 +386,14 @@ export async function packing({ db, user, params, body }) {
         (q.freight ? " · INR " + q.freight : " · Choose vehicle"),
     );
   } else if (action === "CONFIRM") {
-    check(buyer && p.phase === "PROPOSED");
-    check(!p.required_at || (p.proposal.schedule && !p.proposal.schedule.late),409,"Change the deadline or request a revised packing plan.");
+    check(buyer);
+    check(p.phase === "PROPOSED" && p.proposal,409,"Plan already updated. Refresh this order.");
+    // Approval covers packing only. Vehicle booking still requires a feasible route.
+    if (c.method === "TRANSPORT") {
+      const q = p.proposal;
+      q.schedule = timing(q.data, q.data.distance ?? p.distance_km, p.required_at);
+      check(!q.schedule?.late,409,"Delivery would be late. Change the deadline or request earlier packing.");
+    }
     await commit(db, p, o, c, user);
   } else if (action === "CHANGES" || action === "DELAY") {
     check(

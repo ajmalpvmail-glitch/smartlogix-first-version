@@ -127,6 +127,16 @@ export function Packing({ r, user, load, act }) {
     r.status === "ACCEPTED" &&
     ["WAREHOUSE_REVIEW", "PROPOSED", "CHANGES"].includes(phase);
   const slots = p.slots;
+  const routePending = transport && p.required_at && !q?.schedule;
+  const late = transport && p.required_at && q?.schedule?.late;
+  const deadlineForm = (
+    <details open={Boolean(late)}>
+      <summary>Change delivery deadline</summary>
+      <Form key={p.revision} fields={[["required_at","Deliver by (IST)","datetime-local"]]}
+        initial={{required_at:late?q.schedule.eta:p.required_at}}
+        submit="Update deadline" save={send("RETARGET")}/>
+    </details>
+  );
   const needsDriver =
     transport &&
     !slots.length &&
@@ -157,13 +167,8 @@ export function Packing({ r, user, load, act }) {
         <p>{q.schedule.travel} min travel + {q.schedule.buffer} min buffer · Estimated arrival {q.schedule.eta.replace("T"," ")} IST</p>
         {q.schedule.latest && <p>Latest pickup {q.schedule.latest.replace("T"," ")} IST</p>}
         {q.schedule.late && <strong role="alert">Packing finishes too late. Request an earlier plan or change delivery time.</strong>}
-      </div> : p.required_at && <p role="alert">Enter route distance or travel minutes to check delivery time.</p>)}
-      {buyer && transport && !slots.length && !["CANCELLED","DELIVERED","LOADING","IN_TRANSIT"].includes(phase) &&
-        <details><summary>Change delivery deadline</summary>
-          <Form key={p.revision} fields={[["required_at","Deliver by (IST)","datetime-local"]]}
-            initial={{required_at:q?.schedule?.late?q.schedule.eta:p.required_at}}
-            submit="Update deadline" save={send("RETARGET")}/>
-        </details>}
+      </div> : p.required_at && <p>Delivery time is pending. Route distance is needed before choosing a truck.</p>)}
+      {buyer && transport && !slots.length && !["PROPOSED","CANCELLED","DELIVERED","LOADING","IN_TRANSIT"].includes(phase) && deadlineForm}
       {p.note && <p className="notice">{p.note}</p>}
       {p.actual_kg && <b>Measured shipment · {p.actual_kg} kg</b>}
       {p.has_photo && (
@@ -258,11 +263,14 @@ export function Packing({ r, user, load, act }) {
       {showPlan && <Proposal key={p.revision} {...{p,transport,update,send}}/>}
       {buyer && phase === "PROPOSED" && (
         <>
-          {transport ? (
-            <button onClick={() => run("CONFIRM")}>Accept packing plan</button>
-          ) : (
-            <button onClick={() => run("CONFIRM")}>Confirm pickup plan</button>
-          )}
+          {transport && deadlineForm}
+          {routePending && <p>You can accept packing now and enter the route distance before booking.</p>}
+          {!late && <Form key={p.revision} submit={transport?"Accept packing plan":"Confirm pickup plan"}
+            save={async ()=>{
+              await update("CONFIRM");
+              await load("Packing confirmed.");
+            }}/>}
+          {late && <p role="alert">Update the deadline above or request earlier packing to continue.</p>}
           <details>
             <summary>Request changes</summary>
             <Form
@@ -275,10 +283,12 @@ export function Packing({ r, user, load, act }) {
       )}
       {needsDriver &&
         (buyer ? (
-          <details open>
-            <summary>Schedule driver separately</summary>
-            <VehiclePicker key={p.revision} {...{ r, update, load }} />
-          </details>
+          <section>
+            <p role="status">Packing approved. No driver has been booked yet.</p>
+            {routePending ? <p>Save the route distance above to see vehicles.</p>
+              : late ? <p>Update the deadline above to see vehicles.</p>
+              : <VehiclePicker key={p.revision} {...{ r, update, load }} />}
+          </section>
         ) : (
           <p>Waiting for the customer to schedule a driver.</p>
         ))}

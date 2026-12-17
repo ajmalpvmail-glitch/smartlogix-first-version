@@ -393,3 +393,23 @@ if (process.env.RUN_MYSQL !== "yes")
     assert.equal(replacement.agreed,1800);
     assert.equal((await order()).plan.slots.length,1);
   });
+
+if (process.env.RUN_MYSQL !== "yes")
+  test("approve packing before route distance, enforce deadline at booking", async t => {
+    const {ctx,owner,buyer,action,order}=await scenario(t);
+    const {id}=await order();
+    await ctx.db.update("shipment_plans",id,{distance_km:null});
+    await action(buyer,"RETARGET",{required_at:"2098-01-01T10:00"});
+    await action(owner,"PROPOSE",{ready_at:"2098-01-01T06:00",loading:30,quantities:[8]});
+    await action(buyer,"CONFIRM");
+    const plan=(await order()).plan;
+    assert.equal(plan.phase,"CONFIRMED");
+    assert.equal(plan.slots.length,0);
+    const pickup={day:"2098-01-01",time:"06:00"};
+    await action(buyer,"VEHICLES",pickup,409);
+    await action(buyer,"DISTANCE",{distance:120});
+    await action(buyer,"VEHICLES",{...pickup,time:"06:01"},409);
+    const options=await action(buyer,"VEHICLES",pickup);
+    assert.equal(options.schedule.eta,"2098-01-01T10:00");
+    assert.ok(options.offers.length);
+  });
