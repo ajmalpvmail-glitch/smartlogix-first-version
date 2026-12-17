@@ -24,6 +24,7 @@ const measurements = [
 function Proposal({p,transport,update,send}) {
   const [preview,setPreview]=useState(null);
   const previous=p.proposal?.data;
+  const [nearby,setNearby]=useState(Boolean(previous?.point));
   const missing=p.manifest.flatMap(item=>measurements
     .filter(([key,,min])=>item[key]==null || item[key]<min)
     .map(([key,label,min])=>({id:item.product_id,key,label:item.name+" · "+label,min})));
@@ -52,14 +53,16 @@ function Proposal({p,transport,update,send}) {
           }
           const input={
             measurements:values, ready_at:data.ready_at, message:data.message,
-            loading:data.loading,point:previous?.point,
+            loading:data.loading,
             quantities:p.manifest.map(i=>data["units"+i.product_id])
           };
-          if(data.pin){
-            const parts=data.pin.split(",").map(v=>v.trim());
-            if(parts.length!==2 || parts.some(v=>!v || !Number.isFinite(Number(v))))throw Error("Enter latitude, longitude");
-            input.point={lat:Number(parts[0]),lon:Number(parts[1])};
-          } else delete input.point;
+          if (transport && nearby) {
+            const {warehouseLatitude:lat, warehouseLongitude:lon}=data;
+            if (!Number.isFinite(lat) || Math.abs(lat)>90 ||
+                !Number.isFinite(lon) || Math.abs(lon)>180)
+              throw Error("Check both warehouse coordinates or turn off nearby pickup.");
+            input.point={lat,lon};
+          }
           const response=await update("PREVIEW",input);
           setPreview({input,result:response.data.data});
         }}>
@@ -70,10 +73,25 @@ function Proposal({p,transport,update,send}) {
               defaultValue={previous?.quantities?.[index] ?? i.quantity}/>
           </label>)}
           <label>Loading minutes<input name="loading" type="number" min="1" max="1440" required defaultValue={previous?.loading ?? 30}/></label>
-          {transport && <label>Warehouse pin for nearby pickup (optional)
-            <input name="pin" placeholder="Latitude, longitude" defaultValue={previous?.point?previous.point.lat+", "+previous.point.lon:""}/>
-          </label>}
         </details>
+        {transport && <>
+          <label className="choice">
+            <input type="checkbox" checked={nearby} onChange={e=>setNearby(e.target.checked)}/>
+            Enable nearby pickup (optional)
+          </label>
+          {nearby ? <fieldset>
+            <legend>Warehouse GPS coordinates</legend>
+            <label>Latitude
+              <input name="warehouseLatitude" type="number" step="any" min="-90" max="90"
+                required autoComplete="off" placeholder="9.9312" defaultValue={previous?.point?.lat}/>
+            </label>
+            <label>Longitude
+              <input name="warehouseLongitude" type="number" step="any" min="-180" max="180"
+                required autoComplete="off" placeholder="76.2673" defaultValue={previous?.point?.lon}/>
+            </label>
+            <small>Use the warehouse location. Turn off nearby pickup to skip GPS.</small>
+          </fieldset> : <small>Scheduled pickup works without GPS.</small>}
+        </>}
       </Form>
     </div>
     {preview && <article className="shipment">
